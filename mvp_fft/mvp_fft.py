@@ -24,9 +24,6 @@ def build_interaction_tensor(n, lf, k):
     Green's function dyadic:
         A'(r) = exp(ikr)/r * [k^2*(rhat x rhat - I) + (1-ikr)/r^2*(I - 3*rhat x rhat)]
 
-    This is identical to `MBT_elem = -Gkm` returned by the legacy
-    `application_function`.
-
     Parameters
     ----------
     n  : array_like of int, length 3  [Nx, Ny, Nz]
@@ -97,7 +94,6 @@ def build_interaction_tensor(n, lf, k):
 def fft_init(n, f, lf, k):
     """
     Pre-compute the FFT of the interaction tensor for fast MVP.
-    Replaces legacy MBT_fft_init.
 
     Parameters
     ----------
@@ -122,7 +118,6 @@ def fft_init(n, f, lf, k):
 def fft_mvp(n, f, A_tensor_tilde, P_block):
     """
     Fast matrix-vector product via 3D FFT (Goodman 1991).
-    Replaces legacy MBT_fft_mvp.
 
     Supports both single-column (1-D) and block (2-D) inputs to allow
     drop-in replacement AND vectorised multi-RHS processing.

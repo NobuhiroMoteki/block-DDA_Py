@@ -11,18 +11,19 @@ A Python code for the Discrete Dipole Approximation (DDA) using block-Krylov typ
 1. Supports batch calculations for many particle orientations using a **deterministic uniform Euler angle grid** on SO(3): `N_alpha` × `N_beta` × `N_gamma` divisions, with equal-area polar sampling (`cos(beta)` equally spaced).
 2. Supports birefringent particle materials (anisotropic complex refractive index along x, y, z axes).
 3. Supports a parametric irregular shape model suitable for mineral dust particles: Gaussian Random Ellipsoid ([GRE](https://doi.org/10.1016/j.jqsrt.2011.02.013)).
-4. The lattice spacing is set directly from the user-specified **dpl** (dipoles per wavelength inside the particle): `d = λ₀ / (max|m_p| × dpl)`. The default is `dpl=17`. After discretisation, the lattice is rescaled so that the volume-equivalent radius matches `r_v_base` exactly (**volume-preserving lattice rescaling**; see [docs/theory_note.pdf](docs/theory_note.pdf), Sec. 8.3–8.4).
+4. The lattice spacing is set directly from the user-specified **dpl** (dipoles per wavelength inside the particle): `d = λ₀ / (max|m_p| × dpl)`. The default is `dpl=17`. After discretisation, the lattice is rescaled so that the volume-equivalent radius matches `r_v_base` exactly (**volume-preserving lattice rescaling**; see [docs/theory_note.pdf](docs/theory_note.pdf), Sec. 7.3–7.4).
 5. Supports simulation of the key quantities in the Complex Amplitude Sensing version 2 ([CAS-v2](https://doi.org/10.1364/OE.533776)): the polarized complex forward-scattering amplitudes {Re*S*(0°)<sub>*s*</sub>, Im*S*(0°)<sub>*s*</sub>, Re*S*(0°)<sub>*p*</sub>, Im*S*(0°)<sub>*p*</sub>} and the complex backward-scattering amplitude *S*<sub>bak</sub> = (−*S*<sub>11</sub> + *S*<sub>22</sub>)/2 (definition of the erratum to the CAS-v2 paper, from v0.8.2).
 6. For reference, block-DDA_Py outputs a comparison of the DDA solution to the Mie solution for a volume-equivalent sphere with axes-average refractive index.
 7. Supports parameter sweeps over vacuum wavelength, medium refractive index, particle refractive index (including anisotropic cases), particle size and shape parameters, with results stored in HDF5 format.
-8. **Spheroid mode**: For spheroids (`ab_ratio=1`, `beta=0`), the azimuthal orientation average is computed analytically from a single DDA solve per polar angle, reducing the required number of solves from $N_\theta \times N_\phi$ to $N_\theta$ (see [docs/theory_note.pdf](docs/theory_note.pdf), Sec. 9). While the T-matrix method is generally faster for spheroids, it becomes numerically unstable at extreme aspect ratios; DDA with spheroid mode provides a stable alternative in such regimes.
-9. **Shifted refractive-index sweep**: For a homogeneous isotropic particle, all refractive indices of a sweep are solved by one shifted block-GMRES process on a common lattice. The cost is close to that of the single hardest refractive index (see [docs/theory_note.pdf](docs/theory_note.pdf), Sec. 5).
+8. **Spheroid mode**: For spheroids (`ab_ratio=1`, `beta=0`), the azimuthal orientation average is computed analytically from a single DDA solve per polar angle, reducing the required number of solves from $N_\theta \times N_\phi$ to $N_\theta$ (see [docs/theory_note.pdf](docs/theory_note.pdf), Sec. 8). While the T-matrix method is generally faster for spheroids, it becomes numerically unstable at extreme aspect ratios; DDA with spheroid mode provides a stable alternative in such regimes.
+9. **Shifted refractive-index sweep**: For a homogeneous isotropic particle, all refractive indices of a sweep are solved by one shifted block-GMRES process on a common lattice. The cost is close to that of the single hardest refractive index. With 15 to 30 refractive indices a sweep runs about 8 to 18 times faster than one solve per refractive index (see [Shifted refractive-index sweep](#shifted-ri-sweep) below and [docs/theory_note.pdf](docs/theory_note.pdf), Sec. 5).
 
 ### Algorithms
-1. block-DDA_Py solves the matrix equation with an unrestarted block GMRES, a [block-Krylov method](https://people.math.ethz.ch/~mhg/pub/delhipap.pdf). All incident beams are solved simultaneously.
+1. block-DDA_Py solves the matrix equation with an unrestarted block GMRES, a [block-Krylov method](https://people.math.ethz.ch/~mhg/pub/delhipap.pdf). All incident beams are solved simultaneously. Solving them together also reduces the number of iterations. See [Faster convergence with block Krylov](#block-krylov-convergence).
 2. A batch solution for many incident beams is internally converted to the batch solution for many orientations through rotational transformation.
 3. Fast matrix-vector products via the [Goodman 3D FFT algorithm](https://doi.org/10.1364/OL.16.001198): the interaction tensor is stored in a doubled grid of shape `(2Nx, 2Ny, 2Nz, 3, 3)` and convolved using `scipy.fft.fftn/ifftn` with multi-threaded batch FFT.
 4. Multi-orientation batch processing is fully vectorized using NumPy/SciPy broadcasting, with no external parallelization library required.
+5. Refractive-index sweeps of a homogeneous isotropic particle use a **shifted block GMRES** (`bl_gmres_shifted_mvp_fft` in `bl_krylov/bl_krylov.py`). One block-Arnoldi process serves all refractive indices and all orientations. See [Shifted refractive-index sweep](#shifted-ri-sweep).
 
 ### Limitations
 
@@ -33,6 +34,114 @@ There are some notable limitations of the current block-DDA_Py:
 3. Supported incident beam type is only a plane wave or a set of plane waves from different directions.
 
 I'll remove these limitations upon user requests and application needs.
+
+---
+
+<a id="block-krylov-convergence"></a>
+## 📉 Faster convergence with block Krylov
+
+An orientation average needs the same particle at many orientations. In block-DDA_Py each orientation is one right-hand side, and the block GMRES solves all *L* of them in one process. This does more than share the matrix–vector products. It also reduces the number of iterations. The analysis and the full benchmark are in Moteki (2026), Secs. 3.5 and 4.4, Appendix C and Fig. 5.
+
+### Why the iterations drop
+
+After *n* steps a single-vector GMRES searches its solution in a Krylov subspace of dimension *n*. The block GMRES builds one subspace for all *L* right-hand sides. Its dimension grows by up to *L* per step. The solution of every orientation is sought in this whole subspace, which includes the vectors generated from the other incident fields.
+
+The convergence of GMRES is controlled by the eigenvalues of the DDA matrix. Eigenvalues close to zero or spread over resonance regions force a single-vector GMRES into many iterations. The block method can deflate up to *L* such directions per step. The gain is therefore largest where a single solve is hardest: large particles and high refractive-index contrast.
+
+### Measured effect
+
+Number of block-GMRES steps for a sphere at λ₀ = 0.638 µm in vacuum (tolerance 1e-5). The orientations are random, and the set of each *L* contains the set of the smaller *L*.
+
+| m_p | r_ve (µm) | N_dip | L = 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | Solver time per orientation, L = 1 → 128 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1.5 + 0.01i | 0.20 | 2,199  | 12  | 12  | 12 | 11 | 10 | 10 | 10 | 10 | 0.085 s → 0.065 s (1.3×) |
+| 1.5 + 0.01i | 0.40 | 17,822 | 32  | 29  | 25 | 19 | 15 | 13 | 13 | 12 | 5.95 s → 0.75 s (8.0×) |
+| 2.0         | 0.20 | 5,233  | 31  | 28  | 22 | 18 | 17 | 16 | 16 | 16 | 1.60 s → 0.27 s (5.9×) |
+| 2.0         | 0.40 | 41,897 | 154 | 122 | 80 | 53 | 35 | 26 | 22 | 20 | 61.2 s → 3.17 s (19×) |
+
+- For the largest and highest-index case, the number of steps drops from 154 to 20, and the solver time per orientation by a factor of 19.
+- For a small particle that converges in about 10 steps anyway, the gain is small.
+- The cost of one step grows with *L*. The matrix–vector product scales with *L*, the block Gram–Schmidt orthogonalization with *L*², and the memory with *L* (see [Memory requirements](#memory-requirements)). The time per orientation therefore falls less than the number of steps would suggest. Beyond *L* ≈ 32 it no longer fell consistently in these cases.
+- The spheroid benchmarks in this README show the same trend. See [Computation time](#computation-time) and the step counts of the benchmark in [Shifted refractive-index sweep](#shifted-ri-sweep) at 5, 13 and 64 orientations.
+- The data were computed for the paper and are stored in the group `target/rhs_scaling` of `dda_results/paper/sphere_n15.hdf5` and `sphere_n20.hdf5`. The script is `scripts/run_rhs_scaling.py`. The times are solver times on an Intel Core i9-14900K with 8 FFT threads. The block GMRES `bl_gmres_mvp_fft` has not changed since these runs.
+
+---
+
+<a id="shifted-ri-sweep"></a>
+## 🔁 Shifted refractive-index sweep
+
+A lookup table needs the scattering properties of one particle at many refractive indices. Since v0.8.0, block-DDA_Py solves all refractive indices of such a sweep, and all orientations, with one block-Krylov process. This section explains why this works, when it applies, how accurate it is and how much time it saves. The derivation and the full benchmarks are in Sec. 5 of [docs/theory_note.pdf](docs/theory_note.pdf).
+
+### Principle
+
+The DDA matrix is the sum of a diagonal part and an off-diagonal part, $\mathbf{A} = \mathbf{D} + \mathbf{A}_\mathrm{off}$. The diagonal holds the inverse polarizabilities $1/\alpha$. The off-diagonal part holds the Green's tensor between the dipoles. It depends on the lattice, the wavelength and the medium, but not on the particle refractive index $m_p$. The right-hand side $\mathbf{B}$ holds the incident field at the dipoles. It does not depend on $m_p$ either.
+
+For a homogeneous isotropic particle the polarizability is one scalar $\alpha(m_p)$ for all dipoles and all Cartesian components. The systems of a sweep $m_1, \ldots, m_{N_m}$ then differ only by a multiple of the identity:
+
+$$\left(\sigma_s \mathbf{I} + \mathbf{A}_\mathrm{off}\right) \mathbf{X}_s = \mathbf{B}, \qquad \sigma_s = \frac{1}{\alpha(m_s)}, \qquad s = 1, \ldots, N_m .$$
+
+A Krylov subspace does not change when a multiple of the identity is added to the matrix. One block-Arnoldi process on $\mathbf{A}_\mathrm{off}$ therefore builds a basis that serves every $\sigma_s$. Each step needs one FFT matrix–vector product and one block Gram–Schmidt orthogonalization, shared by all refractive indices. Only a small least-squares problem is solved for each refractive index. Its size does not depend on the number of dipoles.
+
+The iterate of each refractive index minimizes its own residual over the same subspace as an independent block-GMRES solve. It is therefore the same iterate. Each refractive index has its own stopping test and drops out of the process when it converges. The process runs until the slowest refractive index has converged.
+
+The observables $C_\mathrm{ext}$, $C_\mathrm{abs}$ and the forward and backward amplitudes are computed from the small coefficient block of each refractive index. The solution vectors are never formed. The cost of the observables per refractive index therefore does not depend on the number of dipoles either.
+
+### Conditions
+
+- **Homogeneous isotropic particle.** Complex refractive indices of absorbing particles are allowed. Birefringent particles are always solved one refractive index at a time. A sweep at fixed birefringence changes the three inverse polarizabilities by different amounts, so the shift structure is lost (Sec. 5.5 of the theory note).
+- **One lattice for all refractive indices.** The lattice is built for the largest |m| of the sweep. The lower refractive indices are discretized more finely than `dpl` requires. The number of dipoles grows as max|m|³, so a sweep over a wide range of |m| should be split into bands, each with its own lattice.
+- **Unrestarted block GMRES without preconditioning.** The whole Krylov basis is kept. A restart would destroy the common basis.
+
+### Accuracy
+
+- **Same lattice.** The shifted solve reproduces independent block-GMRES solves on the same lattice. Every refractive index needs the same number of steps, and the solutions agree to rounding error (relative difference about 1e-15). The observables agree within 8e-15 (Sec. 5.8 of the theory note). The longest tested run had 58 steps.
+- **Mie theory.** The sphere of `test_dda.ipynb` solved through the shifted path deviates from Mie theory by the same amount as the existing solver on the same lattice, within the tolerance of 1 %.
+- **Default mode.** The default mode builds a separate lattice for each refractive index. The two modes agree to rounding error at the largest |m|, where the lattices coincide. At the lower refractive indices they differ at the level of the discretization error, by up to 0.5 % in the tested spheroid sweep.
+- **Convergence.** A refractive index that does not converge within `itermax` steps (default 25, tolerance 1e-2) is stored as NaN with `converged = False`, as in the default mode.
+
+### Speed-up
+
+A block-GMRES run of $K$ steps costs about $T(K) \approx K\, t_\mathrm{mvp} + \tfrac{1}{2} K(K+1)\, t_\mathrm{gs}$. Here $t_\mathrm{mvp}$ is the time of one block matrix–vector product and $t_\mathrm{gs}$ the time of one block inner product and update of the Gram–Schmidt process. Let $n_s$ be the number of steps of refractive index $m_s$. Independent solves cost $\sum_s T(n_s)$. The shifted solve costs $T(\max_s n_s)$ plus the small least-squares problems. The speed-up of the solver is therefore
+
+$$S_\mathrm{solve} \approx \frac{\sum_{s=1}^{N_m} T(n_s)}{T(\max_s n_s)} \le N_m .$$
+
+It approaches $N_m$ when all refractive indices converge at a similar rate. The lattice generation and the FFT of the interaction tensor are also done once instead of $N_m$ times.
+
+Measured times for an oblate spheroid (`b/c = 2`, λ₀ = 0.638 µm in air, 13 orientations). The $N_m$ refractive indices are equispaced real values from 1.35 to 1.70. The common lattice has 11,018 dipoles for D_ve = 0.6 µm and 50,770 dipoles for D_ve = 1.0 µm.
+
+| D_ve (µm) | tol | N_m | steps per index | S_solve | Default mode, total (s) | `--shifted-ri`, total (s) | Total speed-up |
+|---|---|---|---|---|---|---|---|
+| 0.6 | 1e-2 | 15 | 5–10  | 10.3 |  49.7 |  5.5 |  9.0 |
+| 0.6 | 1e-2 | 30 | 5–10  | 20.5 |  98.6 |  5.5 | 17.8 |
+| 0.6 | 1e-5 | 15 | 10–18 | 10.1 |  76.0 |  9.0 |  8.5 |
+| 0.6 | 1e-5 | 30 | 10–18 | 19.0 | 150.1 |  9.4 | 15.9 |
+| 1.0 | 1e-2 | 15 | 8–20  |  9.5 | 256.9 | 32.2 |  8.0 |
+| 1.0 | 1e-2 | 30 | 8–20  | 18.9 | 516.6 | 32.7 | 15.8 |
+| 1.0 | 1e-5 | 15 | 16–34 |  9.1 | 497.4 | 65.0 |  7.7 |
+| 1.0 | 1e-5 | 30 | 16–34 | 18.0 | 987.0 | 65.3 | 15.1 |
+
+- *S*<sub>solve</sub> compares the solver time alone with independent block-GMRES solves on the common lattice. The total times include the lattice generation, the FFT of the interaction tensor and the evaluation of the observables. The default mode builds one lattice per refractive index and solves each refractive index separately.
+- The time of the shifted solve hardly depends on $N_m$. From $N_m$ = 1 to 30 it grows by at most 16 %. The only work that grows with $N_m$ is the small least-squares problems.
+- The total speed-up is smaller than *S*<sub>solve</sub> at the same $N_m$, because it is not a comparison on equal lattices. The default mode uses coarser lattices at the lower refractive indices, with on average 74 % of the dipoles of the common lattice.
+- With 5 and 64 orientations, *S*<sub>solve</sub> is 8.1 to 10.5 for $N_m$ = 15 and 16.3 to 20.5 for $N_m$ = 30. The number of steps falls as the number of orientations grows. For D_ve = 1.0 µm at tol 1e-5 it is 22–58 with 5 orientations, 16–34 with 13 and 11–19 with 64.
+- The gain is small for a sweep of only a few refractive indices, or when one refractive index needs many more steps than the others.
+- Machine: two Intel Xeon E5-2620 v4 (16 cores), 16 threads. The benchmark script is `scripts/run_shift_scaling.py`. These runs used the least-squares method of v0.8.0 (`lsq_method="dense"`). The default since v0.8.1 (`"incremental"`) shortens the least-squares part. With 64 orientations and $N_m$ = 30 at tol 1e-5 it reduces the solver time from 32.2 s to 26.2 s (D_ve = 0.6 µm) and from 169.2 s to 153.5 s (D_ve = 1.0 µm). The details are in Sec. 5.9 of the theory note.
+
+### Memory
+
+The shifted sweep needs the memory of one solve on the common lattice (see [Memory requirements](#memory-requirements)). It does not grow with the number of refractive indices. The state kept for each refractive index does not scale with the number of dipoles. In the benchmark the measured peak memory exceeded that of independent solves on the same lattice by at most 5 %. It was 0.9 GiB for D_ve = 0.6 µm and 3.8 GiB for D_ve = 1.0 µm with 13 orientations, and 13.3 GiB for D_ve = 1.0 µm with 64 orientations.
+
+### How to use it
+
+- [General sweep](#parameter-sweep-general-shapes): `python run_dda.py --shifted-ri`. Any GRE shape. The isotropic entries of `m_p_xyz_list` are solved together for each combination of shape, size and wavelength.
+- [Spheroid sweep](#spheroid-parameter-sweep-large-scale): `python run_dda_spheroid_sweep.py --shifted-ri`. The whole `RI_real` axis of each `(wavelength, D_ve, AR)` slot is solved together.
+- [API](#refractive-index-sweep-of-any-isotropic-particle-through-the-api): `set_interaction_matrix_shifted`, `solve_matrix_equation_shifted` and `compute_observables_shifted` of `DiscreteDipoles`.
+
+Use `--shifted-ri` for new output files only. A file keeps the mode it was started with.
+
+### Relation to the shifted solver of ADDA
+
+Argentin et al. (2026) introduced the shifted solve of refractive-index sweeps to the DDA and implemented it in ADDA. Both codes rest on the same shift structure. ADDA uses a shifted COCG method based on the complex-symmetric Lanczos process. It treats one incident wave at a time. Its memory grows with the number of refractive indices but not with the number of steps. block-DDA_Py uses the block Arnoldi process with a minimal residual for every refractive index. It solves all orientations at once. Its memory grows with the number of steps but not with the number of refractive indices. The method of ADDA suits long iterations with a moderate number of refractive indices. The method of block-DDA_Py suits many refractive indices with a moderate number of steps. Sec. 5.10 of the theory note compares the two in detail.
 
 ---
 
@@ -176,7 +285,7 @@ For dedicated spheroid sweeps over a regular grid of physical parameters, use `r
    - Use the flag for new output files only. A file keeps the mode it was created with, and resuming it in the other mode is refused.
    - The flag cannot be combined with a nonzero `--delta-n-eff`. The shifted solve needs the inverse polarizabilities of all axes to change by the same amount, and a sweep at fixed birefringence does not have this property (Sec. 5.5 of `docs/theory_note.pdf`). Birefringent particles are solved one refractive index at a time.
    - The HDF5 layout is unchanged. The root attributes `shifted_ri` and `lattice_policy` and the provenance `config_hash` mark a file made in this mode.
-   - Measured gain over the default mode for an oblate spheroid (`b/c = 2`, `D_ve` = 0.6 and 1.0 µm, 13 orientations, `RI_real` from 1.35 to 1.70): the total time drops by a factor of 7.7 to 9.0 with 15 `RI_real` values and by a factor of 15.1 to 17.8 with 30 values. The time of a slot hardly depends on the number of `RI_real` values. The benchmark is `scripts/run_shift_scaling.py`, and the details are in Sec. 5.9 of `docs/theory_note.pdf`.
+   - With 15 `RI_real` values the total time drops by a factor of 7.7 to 9.0, and with 30 values by a factor of 15.1 to 17.8. The measured times are given in [Shifted refractive-index sweep](#shifted-ri-sweep).
 
 3. See `read_spheroid_sweep.ipynb` for how to browse the file overview and retrieve results interactively.
 
@@ -227,11 +336,11 @@ obs = dd.compute_observables_shifted()        # dict of arrays of shape (N_m, L)
 
 ## ⚡ Performance
 
-For a detailed comparison of computational cost between the old (Barrowes + ray) and new (Goodman + NumPy broadcasting) implementations, see [docs/theory_note.pdf](docs/theory_note.pdf), Sec. 6.
+The effect of the number of orientations on convergence is described in [Faster convergence with block Krylov](#block-krylov-convergence). The speed-up of refractive-index sweeps is described in [Shifted refractive-index sweep](#shifted-ri-sweep).
 
 ### Multi-core CPU parallelism
 
-block-DDA_Py achieves multi-core parallelism through two complementary mechanisms — no external parallelization library (ray, multiprocessing, etc.) is needed.
+block-DDA_Py achieves multi-core parallelism through two complementary mechanisms. No external parallelization library is needed.
 
 | Layer | Mechanism | How to control |
 |-------|-----------|----------------|

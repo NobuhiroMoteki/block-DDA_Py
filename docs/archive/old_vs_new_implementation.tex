@@ -1,0 +1,174 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{physics}
+\usepackage{bm}
+\usepackage{siunitx}
+\usepackage{booktabs}
+\usepackage[margin=25mm]{geometry}
+\usepackage{hyperref}
+
+\title{Archived note: block-DDA\_Py\\[4pt]
+\large Computational Performance of the Old (Barrowes + \texttt{ray})\\
+and New (Goodman + Broadcasting) Implementations}
+\author{N.\ Moteki}
+\date{Archived on 2026-12-02 from Sec.~6 of the technical note of v0.8.4}
+
+\begin{document}
+\maketitle
+
+\paragraph{Status of this note.}
+This note is archived and is no longer maintained.
+It was Sec.~6 of the technical note \texttt{docs/theory\_note.pdf} up to
+v0.8.4.
+It compares the implementation before v0.3.0 with the one introduced in
+v0.3.0 (2026-03-09).
+The old implementation no longer exists in block-DDA\_Py.
+The estimates below date from March 2026.
+The memory estimate does not include the Krylov basis of the block GMRES
+and underestimates the work arrays of the matrix--vector product.
+The current estimate is given in the section ``Memory requirements'' of
+\texttt{README.md}.
+
+This section compares the computational cost of the previous
+implementation (Barrowes 2001 block-Toeplitz FFT with \texttt{ray}
+multiprocessing) and the current implementation (Goodman 1991 3D FFT
+with NumPy/SciPy broadcasting).
+The estimates were made when Block-BiCGSTAB was the solver, with two
+block MVPs per iteration.
+The comparison per block MVP applies to block GMRES as well.
+
+%----------------------------------------------------------------------
+\section{MVP complexity}
+\label{sec:mvp-complexity}
+%----------------------------------------------------------------------
+
+Both algorithms compute the off-diagonal matrix--vector product via
+FFT-based circular convolution, and both have the same asymptotic
+complexity per right-hand side (RHS):
+\[
+  T_{\text{MVP}}^{(1)} = O(N \log N),
+\]
+where $N = N_x N_y N_z$ is the total cuboid grid size.  For $L$
+right-hand sides the total floating-point operation count is
+$O(L N \log N)$ in both cases.  The difference lies in execution
+efficiency.
+
+%----------------------------------------------------------------------
+\section{Parallelisation overhead}
+\label{sec:parallel-overhead}
+%----------------------------------------------------------------------
+
+\begin{table}[htbp]
+\centering
+\caption{Execution-efficiency comparison (per Krylov iteration =
+  two block MVPs for Block-BiCGSTAB).}
+\label{tab:perf-compare}
+\begin{tabular}{@{}lll@{}}
+\toprule
+  & Old (\texttt{ray}) & New (broadcasting) \\
+\midrule
+Parallelism granularity
+  & Process-level (1 MVP / worker)
+  & Thread-level (FFT + BLAS) \\
+Inter-process communication
+  & Array serialise/deserialise
+  & None (single process) \\
+MVP wall time ($L$ RHS)
+  & $\sim \dfrac{L}{P}\,T_{\text{MVP}} + T_{\text{ray}}$
+  & $\sim \dfrac{L}{W}\,T_{\text{FFT}} \times 2 + T_{\text{matmul}}$ \\
+\texttt{ray} overhead $T_{\text{ray}}$
+  & $\sim$ 10--100\,ms / MVP
+  & 0 \\
+Worker startup
+  & $\sim$ 1--5\,s (pool init)
+  & 0 \\
+Cache efficiency
+  & Low (each worker holds copy)
+  & High (contiguous memory) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Here $P$ is the number of \texttt{ray} workers and $W$ is the number
+of \texttt{scipy.fft} threads (default: $\texttt{cpu\_count} - 2$).
+
+%----------------------------------------------------------------------
+\section{Worked example}
+\label{sec:perf-example}
+%----------------------------------------------------------------------
+
+For $N = 30\,000$, $L = 50$, $P = W = 8$, and 10 Krylov iterations
+(20~MVPs):
+
+\begin{table}[htbp]
+\centering
+\caption{Estimated wall-time breakdown.}
+\label{tab:perf-example}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Cost factor & Old (\texttt{ray}) & New (broadcasting) \\
+\midrule
+Effective MVP calls
+  & $20 \times \lceil 50/8 \rceil = 140$
+  & 20 (batched) \\
+\texttt{ray} IPC overhead
+  & $\sim 140 \times 50\,\text{ms} = 7\,\text{s}$
+  & 0 \\
+Estimated speedup
+  & 1$\times$ (baseline)
+  & $\sim$ 3--5$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The three main sources of speedup, in decreasing order of impact, are:
+\begin{enumerate}
+\item \textbf{Removal of \texttt{ray} IPC overhead.}
+      Array serialisation/deserialisation is eliminated; the effect
+      grows with $N$.
+\item \textbf{Batched FFT.}
+      All $L$ RHS are processed in a single \texttt{scipy.fft} call;
+      the internal thread pool distributes work efficiently.
+\item \textbf{Memory locality.}
+      Contiguous-array access within a single process improves CPU
+      cache hit rates.
+\end{enumerate}
+
+%----------------------------------------------------------------------
+\section{Memory comparison}
+\label{sec:memory-compare}
+%----------------------------------------------------------------------
+
+\begin{table}[htbp]
+\centering
+\caption{Peak memory usage.}
+\label{tab:memory-compare}
+\begin{tabular}{@{}lll@{}}
+\toprule
+  & Old (\texttt{ray}) & New (Goodman) \\
+\midrule
+Interaction tensor
+  & Copy per worker: $\sim P \times 1152\,N$\,bytes
+  & Single copy: $1152\,N$\,bytes \\
+Polarisation (during MVP)
+  & 1 RHS / worker
+  & All $L$ RHS: $768\,L\,N$\,bytes \\
+Total peak
+  & $\sim P \times 1152\,N$
+  & $(1152 + 768\,L) \times N$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For $P = 8$ and moderate $L$, the old implementation uses roughly
+$8\times$ more memory for the interaction tensor alone.
+The new implementation's memory is dominated by the block polarisation
+arrays when $L$ is large.
+
+\section*{Acknowledgment}
+
+This document was prepared with the assistance of Claude (Anthropic).
+The author assumes full responsibility for the content.
+
+\end{document}

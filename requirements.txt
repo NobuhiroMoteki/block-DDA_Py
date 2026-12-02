@@ -1,8 +1,5 @@
 # Requirements for block-DDA_Py (Python 3.13, Linux/WSL)
 # Generated from .venv on 2026-03-09
-# Removed vs old requirements: ray, numba, llvmlite, psutil (project-level),
-#   pywin32 (Windows-only), and all ray-exclusive dependencies
-#   (aiosignal, click, colorama, filelock, frozenlist, msgpack, protobuf).
 
 anyio==4.12.1
 argon2-cffi==25.1.0

@@ -13,6 +13,28 @@ The last section explains the version numbers and tags.
 | 0.8.2 | all before 0.8.2 | The backward amplitude of the OCBS signal had the factor `1/√2` of the printed Eq. (28) of Moteki and Adachi (2024). The corrected equation, given in the erratum to that paper, has `1/2`. | `S_bk_OCBS` and its Mie reference `S_bk_OCBS_mie`: the output of `run_dda.py` and of the paper scripts, and the files under `dda_results/paper/`. The earlier values are √2 times the corrected ones. The phase and the ratio of the DDA value to the Mie value are unchanged. Cross sections and forward amplitudes are not affected. | Multiply the stored backward amplitudes by `1/√2`. No new calculation is needed. |
 | 0.6.0 | 0.1.1 to 0.5.0 | The random orientations drew the Euler angle β uniformly in [0, π]. Orientations that are uniform on the sphere need cos β uniform in [−1, 1]. Orientations with the particle z axis near the propagation direction were drawn too often. | Averages over the stored orientations of nonspherical particles. The values of each single orientation are correct. The spheroid mode of 0.5.0 is not affected. | Recalculate with 0.6.0 or later. Or weight each stored orientation by sin β in the average. The Euler angles are stored in the output since 0.2.1. |
 
+## Changes since 0.8.4 without a version of their own (2026-11-21 to 2026-12-02)
+
+The code is the same as in 0.8.4. Only the documents and comments change.
+
+- README: a section on the faster convergence of the block GMRES with many orientations.
+  It gives the number of steps and the solver time per orientation for L = 1 to 128 from
+  the data of the published paper (2026-12-02).
+- README: a section on the shifted refractive-index sweep. It explains the principle, the
+  conditions, the accuracy, the speed-up with measured times, the memory and the relation
+  to ADDA. The measured gain that was in the description of the spheroid sweep is moved
+  there (2026-12-02).
+- Theory note: Sec. 6, the comparison of the old implementation (block-Toeplitz FFT of
+  Barrowes et al. 2001 with `ray`) with the current one, is moved to
+  `docs/archive/old_vs_new_implementation.pdf`. The archived note is not maintained. The
+  later sections move up by one. Secs. 7 to 11 of 0.8.4 are now Secs. 6 to 10. The
+  numbers of Secs. 1 to 5 are unchanged (2026-12-02).
+- README: the references to the old implementation are removed. `mvp_fft/mvp_fft.py`
+  loses docstring lines that named functions of the old implementation, and
+  `requirements.txt` loses the comment on the removed `ray` dependencies (2026-12-02).
+- README and theory note: surface roughness and extreme aspect ratios are no longer listed
+  among the cases that call for block-VIEM.jl (2026-11-21).
+
 ## 0.8.4 (2026-11-20)
 
 Same code as 0.8.3. The documents are brought up to date.
